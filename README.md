@@ -1,12 +1,13 @@
 # Vocoder
 
 > **AI-assisted project.** This codebase was created with [Claude](https://claude.com/claude-code)
-> (Anthropic), directed and reviewed by a human author. It **has** been registered,
-> loaded and instantiated in Resolume Arena 7.27.1 (on Windows, on a software rasteriser,
-> with the shaders compiling), but it has **never run on a GPU in Resolume**, and it's never
-> been instantiated in Arena on macOS. The main claim is numerical, so it's measured rather
-> than just asserted, by an offline harness that drives the plugin class itself in a
-> headless GL context: the pyramid reconstructs its input **to a maximum difference of 0**
+> (Anthropic), directed and reviewed by a human author. It **has** been loaded in Resolume
+> Arena 7.29 on an Apple M4 Max, where its presets were listed and recalled exactly through
+> Arena's REST API, and registered, loaded and instantiated in Arena 7.27.1 on Windows (on a
+> software rasteriser, with the shaders compiling). **No real audio has reached it in
+> Resolume yet**, and it's never been used in a show. The main claim is numerical, so
+> it's measured rather than just asserted, by an offline harness that drives the plugin
+> class itself in a headless GL context: the pyramid reconstructs its input **to a maximum difference of 0**
 > at 720p, 1080p and 4K on this Mac (and **within one float ULP** where the two sides of the
 > cancellation round differently, as GitHub's macOS runner does), its bands partition the
 > picture to 9.5e-07, and a sine in audio band *k* moves picture band *k* and no other. More
@@ -143,9 +144,43 @@ driving the Tilt).
 
 **Output**: `Mix`.
 
+On clips with transparency (keyed or masked layers, text, alpha codecs) the
+matte goes through the same bands as the colour, so a boosted band or a raised
+Master never paints light into the transparent area and a soften leaves no dark
+outline round a keyed logo. An opaque clip stays exactly opaque however hard
+it's pushed.
+
+## Presets
+
+Six presets in Resolume's own preset menu, the dropdown at the top of the
+effect's panel. Three are graphic-EQ looks that need no audio:
+
+- **Spectrum Only**: the bands without the residual, leaving the picture's edges
+  and detail on dark.
+- **Soft Focus**: the finest detail faded out while the coarse shapes stay.
+- **Ring at 4 px**: the 4-pixel band boosted, so edges ring.
+
+And three that follow the audio once it's routed to the clip:
+
+- **Bass Pump**: silence leaves the picture as it is, and the kick pumps the big
+  shapes.
+- **Detail Gate**: quiet bands go dark, so detail appears with the music. With
+  no audio routed, only the coarse shapes show.
+- **Loud Means Sharp**: one envelope tilts the bands, so louder is sharper.
+
+The presets leave the Audio routing, Mix and Arena's own Opacity alone.
+
+There's nothing to install. The first time Arena or Avenue loads Vocoder, it
+writes them into `Documents/Resolume Arena/Presets/Video Effects/SW Vocoder/`
+(`Resolume Avenue` in Avenue) before Resolume reads that folder, so they're
+there on the first launch. Vocoder only replaces a preset it wrote and you
+haven't changed: edit one and yours stays, delete one and it stays gone. Delete
+the whole folder to get them all back. Set `STOATWORKS_ARENA_PRESETS=off` to
+stop it writing anything.
+
 ## Status
 
-**v0.1.0, and still early days.** Everything below is measured by
+**v0.1.1, and still early days.** Everything below is measured by
 `tools/verify.sh` on an M4 Max, macOS 26.4, against a fresh universal Release
 build.
 
@@ -158,19 +193,34 @@ build.
 | Each band is where it should be | peaks at 2.0, 10.1, 21.5, 43.5, 87.3, 174.5, 347.0, 677.1 px — doubling, as an octave bank must |
 | Audio band *k* → picture band *k* | 16 mapping cases exact; 10 of them re-checked through the picture against the equivalent slider, **max difference 0** |
 | Envelope followers | attack and release within **0.0%** of the time constants, at three settings |
+| Transparency | a keyed card with bands at 4× and Master at 1.5×: **0** pixels with colour above alpha (5,851 on v0.1.0's code); no dark fringe on a softened edge; an opaque card pushed every way stays exactly opaque |
+| Resolume's drawing state | texture units, program, vertex array, buffers, framebuffers, viewport, clear colour and blending all handed back as found, on the frame that allocates and the one after |
+| Constructor | 13 µs against a 1 ms limit; nothing on disk until there's something to log, and the log still lands in a folder with a quote in its path |
+| Drawn several times per frame | 40 audio-driven frames drawn 3 times each are byte-identical to drawn once; the followers keep their time constants |
 | No dead controls | all **19** swept parameters measurably change the picture (2 skipped, with reasons) |
 | macOS binary | a local build is universal (`arm64 x86_64`), exports `plugMain`, and ad-hoc signs |
 | As a host reads it | `oxbow probe`: **SW Vocoder**, `VC01`, effect, 24 parameters in 4 groups, none truncated |
-| Render cost | 0.77 ms at 720p, 0.66 at 1080p, 1.89 at 4K |
+| Presets | `presets/arena/**.xml` agrees with `presets/arena.json` |
+| Render cost | 0.67 ms at 720p, 0.64 at 1080p, 1.90 at 4K |
 
 The render cost isn't a typo: 1080p is *faster* than 720p. There are 33 passes
 for eight levels and most of them are tiny, so at small sizes the per-pass
 overhead dominates and the pixel count barely matters. At 4K it's 11% of a
 60 fps frame.
 
+### In Resolume, on macOS
+
+v0.1.1 was loaded in **Resolume Arena 7.29** on the same M4 Max, from a local
+build, and driven through Arena's REST API: all six presets are listed under
+the effect, and adding the effect with each one gives exactly the values it
+asks for. That run was about the presets, and Resolume's own audio didn't reach
+the plugin.
+
 ### In Resolume, on Windows
 
-On 2026-09-21 the plugin was put in front of a real host for the first time:
+WINDOWS_PENDING
+
+On 2026-09-21 v0.1.0 was put in front of a real host for the first time:
 **Resolume Arena 7.27.1** (build 15990) on win-lab, an x64 Windows 11 Pro VM
 with **no GPU**, so OpenGL came from **Mesa llvmpipe** (the plugin reported
 `Mesa … llvmpipe (LLVM 22.1.8, 256 bits) … 4.5 (Core Profile) Mesa 26.2.0`
@@ -190,15 +240,15 @@ itself).
 Windows and nothing was timed there; the ms/frame figures above are still
 macOS-only.
 
-**Not verified.** It's never been instantiated in Arena on macOS, and it's
-never run on a GPU in Resolume on either platform. **No real audio reached it in
+**Not verified.** It's never run on a real Windows graphics driver in Resolume,
+or in a show. **No real audio has reached it in
 Arena**: the audio paths are still exercised only by the harness's synthetic
 spectrum, because the host is the only thing that can fill an FFT buffer. So
 what Resolume's 64 FFT bins actually *mean* is **still assumed rather than
 measured**, and it's still the biggest open question in the repo.
-[AGENTS.md](AGENTS.md) is where the assumption is written down. A long session,
-a composition save/reload and preset recall in the host weren't tried either.
-There's no user guide, no OpenFX port and no factory presets. There's a
+[AGENTS.md](AGENTS.md) is where the assumption is written down. A long session
+and a composition save/reload in the host weren't tried either.
+There's no user guide and no OpenFX port. There's a
 [browser demo](https://vocoder-demo.stoatworks-labs.com/), which runs the plugin's
 own shaders in WebGL2, but it only carries the EQ side and says so, because the
 audio half can't be shown in a browser at all.
@@ -233,10 +283,17 @@ The offline harness renders the plugin class itself, headless:
 ./build/vctest --band                   # each band, against the CPU pyramid
 ./build/vctest --audio                  # a sine in band k drives band k
 ./build/vctest --envelope               # the followers' time constants
+./build/vctest --alpha                  # colour never above alpha, no fringe
+./build/vctest --glstate                # Resolume's GL state comes back as it was
+./build/vctest --ctor                   # the constructor is quick and touches no disk
 ./build/vctest --bench                  # 720p through 4K
 python3 tools/sweep.py                  # no control is silently dead
 tools/verify.sh                         # all of it, on a fresh universal build
 ```
+
+`--repeat N` draws every frame N times at the same host time, as Resolume does
+for the preview, the output and the thumbnails. It works with a still, `--pipe`
+and `--envelope`, and a picture drawn three times has to match one drawn once.
 
 `--pipe` puts raw RGBA frames from stdin through the plugin class itself and
 writes raw RGBA to stdout, so a clip can be filmed through it:

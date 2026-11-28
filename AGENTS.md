@@ -111,6 +111,31 @@ design.
   **0.0%** error at three settings, by finding where a step crosses 63.2% and
   36.8% with log interpolation between frames (exact for an exponential, so
   60 fps does not limit the measurement).
+- **Premultiplied in, premultiplied out.** `vctest --alpha` keys the test card
+  with a soft-edged matte and a half-alpha strip, then pushes it: bands 2 and 3
+  at 4× with Master at 1.5×, RGB and Luma, leave **0** pixels with colour above
+  their alpha (v0.1.0's code lit 5,851 where they should be clear). A hard white
+  disc with bands 1-3 cut keeps a white edge (darkened by 4.5e-06, the
+  threshold is 1e-3), so a soften draws no dark outline. An opaque card with
+  every band at 4×, the tilt, Master at 2× and no residual stays alpha **1**
+  everywhere, and a keyed card on the defaults comes back within 3e-08.
+- **The host gets its GL state back.** `vctest --glstate` sets every piece of
+  state the plugin could touch to something that is not the default (three
+  texture units, the active unit, program, VAO, array buffer, separate draw and
+  read framebuffers, viewport, clear colour, blending on with a non-default
+  function, pack and unpack alignment), renders, and reads it all back, on the
+  frame that allocates and the frame after. The picture under that state must
+  match the picture at FFGL's defaults.
+- **The constructor takes microseconds and touches no disk.** `vctest --ctor`:
+  the first construction in the process takes 13 µs against a 1 ms limit, the
+  slowest of the next 50 takes 6 µs, nothing exists on disk until `InitGL`
+  logs, and the log is then written under a folder with a quote and a space in
+  its path.
+- **Drawing an instant more than once changes nothing.** `--repeat N` draws
+  every frame N times at the same host time, as Resolume does. Forty
+  audio-driven frames drawn three times each are byte-identical to drawn once,
+  and `--envelope --repeat 3` keeps the time constants. This passed on v0.1.0's
+  code too; it is a guard, not a fix.
 - **No dead controls.** All **19** swept parameters measurably change the
   picture. Two are skipped with reasons: `Audio` (the FFT buffer, whose scalar
   value is meaningless) and the About block (browser buttons).
@@ -118,15 +143,29 @@ design.
   Vocoder**, `VC01`, effect, 2.1, 24 parameters in four groups, no name
   truncated. A local build is universal (`arm64 x86_64`), exports `plugMain`, ad-hoc signs, and
   `CFBundleExecutable`/`CFBundleIdentifier` both check out.
+- **The bundled presets are current.** `verify.sh`'s "Arena presets" step runs
+  the kit's `arena_presets.py build . --check`: `presets/arena/**.xml` is what
+  `presets/arena.json` says.
 - **Render cost**, 60 frames after a 20-frame warm-up with `glFinish` on both
-  sides: **0.77 ms** at 720p, **0.66 ms** at 1080p, **1.89 ms** at 4K. 1080p
+  sides: **0.67 ms** at 720p, **0.64 ms** at 1080p, **1.90 ms** at 4K. 1080p
   being faster than 720p is real and repeatable: there are 33 passes for eight
   levels and most are tiny, so per-pass overhead dominates until the pixels
   start to matter.
 
-**Verified in a real host, on Windows, 2026-09-21:**
+**Verified in a real host, on macOS, v0.1.1:**
 
-Everything above is macOS and offline. On 2026-09-21 the plugin met **Resolume
+Loaded in **Resolume Arena 7.29** on the same M4 Max, from a local build in
+Extra Effects, and driven through Arena's REST API by the preset kit's
+`arena_presets.py check`: all six presets are listed under the effect, and
+adding the effect with each one gives exactly the values `presets/arena.json`
+asks for. That run proved the presets and the install path. Resolume's own
+audio did not reach the plugin there either.
+
+**Verified in a real host, on Windows, v0.1.1:** WINDOWS_PENDING
+
+**Verified in a real host, on Windows, 2026-09-21 (v0.1.0):**
+
+Everything above is macOS. On 2026-09-21 the plugin met **Resolume
 Arena 7.27.1** (build 15990) on **win-lab** — an x64 Windows 11 Pro VM with no
 GPU, so OpenGL came from **Mesa llvmpipe** dropped in beside Arena
 (`opengl32.dll` + `libgallium_wgl.dll`, `GALLIUM_DRIVER=llvmpipe`). The plugin
@@ -145,7 +184,9 @@ reported the renderer itself:
   declares.
 - **Arena loads the DLL.** The plugin wrote `plugin loaded build=<stamp>` to its
   diag log under `%LOCALAPPDATA%\vocoder\`, with the stamp of the DLL built
-  minutes earlier.
+  minutes earlier. (v0.1.0 wrote that line from the constructor. From 0.1.1 it
+  arrives with the first line logged, so it proves an instance got that far,
+  not that the DLL was scanned: see the constructor trap below.)
 - **Arena instantiates it and the shaders compile.** It was applied from Arena's
   own effects browser and logged the GL strings followed by `initialised`, and
   Arena drew its inspector for it, groups and all.
@@ -164,18 +205,19 @@ reported the renderer itself:
 - **No GPU was involved on Windows, and nothing was timed there.** Everything in
   Arena ran on llvmpipe, a software rasteriser. Nothing from that run says
   anything about performance on Windows; the ms/frame figures above stay
-  macOS-only. It has **never run on a GPU in Resolume**.
-- **Never instantiated in Arena on macOS.** The macOS numbers above were all
-  compiled, rendered and measured offline against the real plugin class in a
-  headless CGL context.
+  macOS-only. It has **never run on a real Windows graphics driver in
+  Resolume**.
+- **The numbers above are offline.** They were all compiled, rendered and
+  measured against the real plugin class in a headless CGL context. The Arena
+  7.29 run on macOS checked the presets, not these.
 - **No real audio has ever reached it, in Arena or anywhere else.** The harness
   writes a synthetic spectrum. See the trap below — this is still the biggest
-  open question in the repo, and the Windows run did not touch it.
-- **No long session, no composition save/reload, no preset recall in the host.**
-  The effect was applied to the **composition**, not to a clip:
+  open question in the repo, and no host run has settled it.
+- **No long session, no composition save/reload, no show.** In the v0.1.0
+  Windows run the effect was applied to the **composition**, not to a clip:
   `/api/v1/…/clips/1` still showed only `Transform` afterwards, so the proof of
-  instantiation is the diag log, not the clip's effect list.
-- **No user guide, no OpenFX port, no factory presets.** There is a browser
+  instantiation there is the diag log, not the clip's effect list.
+- **No user guide, no OpenFX port.** There is a browser
   demo (see below), and it deliberately carries no audio side.
   `StoatworksAbout.h` is **generated** by `sync-about.py` now — the project is
   registered in the website's `projects.json`, in that script's TARGETS and in
@@ -204,7 +246,8 @@ harness still passes; only the frequencies quoted in `Audio.h` are wrong.
 
 The first host run has now happened — Arena 7.27.1 on win-lab, 2026-09-21 — and
 it **did not settle this**: no real audio reached the plugin, because the run
-proved registration, loading and instantiation and got no further. The
+proved registration, loading and instantiation and got no further. Nor did the
+second, Arena 7.29 on the M4 Max for v0.1.1, which checked the presets. The
 assumption is exactly where it was. **The next host run should check this before
 anything else**, and it needs a host with audio actually routed in, which
 win-lab (a headless VM on a software rasteriser) is not.
@@ -217,14 +260,18 @@ session (session 1) through the scheduled-task wrapper `C:\arena-lab\s1.ps1`.
 Every observation in the Windows run above depended on that, and an hour goes
 into rediscovering it.
 
-**Arena's REST API can tell you the plugin is registered, but it cannot
-instantiate it for you.** `/api/v1/effects` and `/api/v1/sources` list every
-plugin by its **FFGL id** as `idstring` — `VC01` here, not `SW Vocoder` — which
-is how registration was proven. But the add-effect endpoint **returns 200
-without adding anything**: nothing appears, and no log line is written.
-Instantiation has to be driven from Arena's own effects browser in the GUI
-(double-click applies to the current selection). Do not read a 200 from that
-endpoint as a plugin that loaded.
+**Arena's add-effect endpoint answers 200 whether or not it added anything.**
+`/api/v1/effects` and `/api/v1/sources` list every plugin by its **FFGL id** as
+`idstring` — `VC01` here, not `SW Vocoder` — which is how registration was
+proven on win-lab. The add there **returned 200 and added nothing**: nothing
+appeared, and no log line was written, so instantiation was driven from Arena's
+own effects browser in the GUI (double-click applies to the current
+selection). The fleet's preset kit has since found why an add does that: the
+`effect:///video/<name>[/<preset>]` URI must be **percent-encoded**, and
+unencoded it answers 200 and adds nothing. `arena_presets.py check` encodes it,
+and that is how v0.1.1 was added, with each preset, in Arena 7.29 on macOS.
+Whatever you send, read the clip's effects back; never take the 200 as a plugin
+that loaded.
 
 **A follower has one coefficient at a time, so Attack is dead in a decay.** The
 sweep reported `Attack` DEAD and was entirely right: it sampled the last frame
@@ -286,6 +333,62 @@ part: correct on every frame except the one that allocates. Every `Ensure()` in
 plugin allocates *twenty-five* buffers, so it has twenty-five chances to get
 that wrong.
 
+The same clearing is a leak into the host. Up to v0.1.0 a frame left texture
+units 0 and 1, the program, the VAO and the array buffer at 0, and a frame that
+allocated also left the clear colour at transparent black and both framebuffer
+bindings on the draw binding. In a host at FFGL 2's default state those are the
+defaults anyway, which is why nothing ever showed. `HostGLState` in
+`Vocoder.cpp` now wraps `InitGL` and `ProcessOpenGL`: it reads all of that on
+the way in, puts it back on the way out (every return, failures included), and
+switches blending off for the frame, because the passes write signed band
+values and a transparency in channel 3, and a blend left on by an earlier
+plugin would mix them with last frame's buffer. It also leaves unit 0 active
+for the whole frame rather than the host's unit: allocation binds its new
+texture on whichever unit is active under a clearing `Scoped*` binding, so a
+host that left unit 2 active lost unit 2's texture. `vctest --glstate` caught
+exactly that.
+
+**The colour is premultiplied, so the matte has to take the bands too.**
+Resolume hands an effect premultiplied colour and reads its output
+premultiplied. Up to v0.1.0 every gain on alpha was 1, so the colour was
+filtered and the matte wasn't: a boosted band or Master pushed colour above its
+own alpha (light painted into the transparent area, which the layer below then
+gets added), and a soften blurred the zeros outside a keyed logo into its edge
+while the matte stayed hard (a dark outline). `vctest --alpha` counted 5,851
+pixels lit where they should be clear on that code. Now the copy pass writes
+**transparency**, `1 - a`, into channel 3, and the matte takes each band's
+gain but never the Residual's or Master's; the output pass turns it back and
+clamps colour to `0..alpha`. Transparency rather than alpha is what makes this
+free for an opaque clip: its transparency is zero everywhere, and zero stays
+zero at any gain, so it stays exactly opaque however hard it is pushed, where a
+Residual gain on alpha itself would fade it. The null survives: with every band
+at 1× the matte comes back to the bit where alpha is 0.5 or more, and within
+3e-08 below that, where `1 - a` rounds. `demo/plugin.js` carries the same
+change, and its `gainVector` takes the alpha gain separately.
+
+**A constructor has to take microseconds.** Arena constructs every installed
+plugin at its startup scan, and Arena 7.29 builds a new instance on one thread
+while it deinitialises the old one, deleting the SDK's prototype, on another: a
+slow constructor gets overtaken and Arena crashes in `instantiateGL`. Up to
+v0.1.0, `diag::init()` ran `std::system( "mkdir -p '<path>'" )` from the
+constructor, which forked a shell (several milliseconds) and pasted `$HOME`
+into a shell command, so a home folder with an apostrophe in its name made it
+a syntax error and no log was ever written. Now `init()` only sets a flag, and
+the folder (by `mkdir(2)`, one component at a time), today's file and the
+`plugin loaded build=` line all wait for the first line logged: InitGL's GL
+strings in practice. The one exception is the preset installer, which runs from
+the first constructor inside Resolume and logs a line unless its ledger says
+there is nothing to do, so on a first install the log starts there.
+`vctest --ctor` must be the first `Vocoder` its process builds, because the log
+is set up once per process and that first construction is the one a host pays
+for.
+
+**Resolume draws every instant two or three times** (preview, output,
+thumbnails) at the same host time. Anything stepped per call instead of per
+elapsed second shows as a different picture in each view. The followers here
+already advance by host time, so this passed on v0.1.0's code; `--repeat N` and
+`verify.sh`'s "repeat" step are there so it stays that way.
+
 **`ffglex::FFGLFBO::Release()` leaks the colour texture.** It deletes the
 framebuffer and the depth renderbuffer, then tests `depthBufferID` a second time
 where it plainly meant `colorTextureID`. `PassBuffer::Destroy()` deletes it
@@ -336,7 +439,13 @@ on x64 Windows, not as a check of the effect's output, and leave `verify.sh` on
     source/Vocoder.*         the plugin: parameters, buffers, the passes.
     source/EffectPlugin.cpp  the CFFGLPluginInfo, and nothing else.
     source/Diag.*            a log file, for the shader that will not compile.
-    tools/vctest/            the offline harness: four checks, a bench, --pipe.
+    source/ArenaPresets.*    VENDORED: writes the bundled presets into
+                             Resolume's preset folder on first load.
+    cmake/ArenaPresets.cmake VENDORED: compiles presets/arena/**.xml in.
+    presets/                 arena.json (the source), arena-schema.json
+                             (harvested from Arena), arena/ (built XML).
+    tools/vctest/            the offline harness: seven checks, --repeat, a
+                             bench, --pipe.
     tools/sweep.py           no control is silently dead.
     tools/verify.sh          all of it, on a fresh universal build.
     demo/                    the browser demo. plugin.js carries a second copy
@@ -402,6 +511,54 @@ Decisions taken when it was built, so they are not re-litigated by accident:
   `Pyramid.cpp`. `check_shaders.py` compares GLSL text and knows nothing about
   it, so **nothing checks the port but a reader**. Change a mapping in
   `Controls.cpp` and it has to be changed in `demo/plugin.js` too.
+
+---
+
+## Presets in Resolume's own menu
+
+Six presets ship inside the plugin: three graphic-EQ looks that need no audio
+(Spectrum Only, Soft Focus, Ring at 4 px, each with Drive 0 and Floor 1, so
+audio cannot move them) and three that follow the audio (Bass Pump, Detail
+Gate, Loud Means Sharp). The arena.json `keep` list is Audio, Mix and Opacity:
+no preset touches the audio routing, the dry/wet or Arena's own Opacity. A
+control a preset does not name is written at its default.
+
+**Maintaining them.** `presets/arena.json` is the source. After editing it, run
+the fleet kit's builder from the repo root,
+
+    python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build .
+
+which writes `presets/arena/Video Effects/SW Vocoder/*.xml`, and commit both.
+Then **reconfigure CMake**: `cmake/ArenaPresets.cmake` reads the XML at
+configure time and compiles it into `vocoder_core` as bytes, and its glob only
+notices files coming and going, not a changed one. `verify.sh`'s "Arena
+presets" step runs `arena_presets.py build . --check` and fails if the XML is
+stale. The kit is outside this repo, so the step looks for it at
+`$ARENA_PRESETS_KIT` or the default path above, and on a machine without it
+prints "skipped" and leaves the XML unchecked. `presets/arena-schema.json` is
+Arena's own names, ranges and choice values, harvested by the kit from a
+running Arena (`arena_presets.py harvest`); re-harvest if a control is added or
+renamed. `arena_presets.py check` against a running Arena is the host proof,
+and needs Arena restarted after a rebuild, because Arena reads its presets
+folder once, at startup.
+
+`source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are **vendored**
+from `stoatworks-backend/resolume-presets`. Do not edit the copies; fix the
+master and re-run its `sync.sh`.
+
+**What the installer does.** From the constructor, once per process, and only
+when the host executable is Arena or Avenue, it writes the bundled files into
+`Documents/Resolume <Edition>/Presets/Video Effects/SW Vocoder/`, before
+Resolume reads that folder, so they are there on the first launch. A ledger
+outside Resolume's folders
+(`~/Library/Application Support/Stoatworks/arena-presets/VC01-<edition>.txt`,
+`%APPDATA%\Stoatworks\arena-presets\` on Windows) records the hash of every
+file it wrote. It replaces only a preset it wrote and nobody has edited; an
+edited one keeps the operator's edit, a deleted one stays deleted, and deleting
+the whole `SW Vocoder` folder brings them all back. It never deletes anything,
+and every failure is logged and swallowed. `STOATWORKS_ARENA_PRESETS=off` stops
+it writing anything. A preset renamed or dropped in a later release stays on
+the operator's disk, so keep the names stable once they ship.
 
 ---
 

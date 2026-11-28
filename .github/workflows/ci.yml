@@ -36,11 +36,12 @@ jobs:
         run: cmake --build build --config Release --parallel
 
       - name: The checks
-        # ctest runs --identity, --band, --audio and --envelope. Three of the
-        # four need a GPU; the runner has none, so these are software-rendered
-        # and slow. They are also the whole point of the repo, so they run
-        # anyway -- and --band builds an 8-level pyramid of a 2048x1024 frame,
-        # which is where the time goes.
+        # ctest runs --identity, --band, --audio, --envelope, --alpha,
+        # --glstate, --ctor and --envelope --repeat 3. All but the two
+        # envelope runs need a GL context; the runner has no GPU, so these are
+        # software-rendered and slow. They are also the whole point of the
+        # repo, so they run anyway -- and --band builds an 8-level pyramid of a
+        # 2048x1024 frame, which is where the time goes.
         timeout-minutes: 30
         run: ctest --test-dir build --output-on-failure
 

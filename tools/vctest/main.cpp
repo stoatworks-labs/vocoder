@@ -37,7 +37,8 @@
           | vctest --pipe --width 1920 --height 1080 [--script cues.txt] \
           | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -i - out.mov
 
-    Four checks, four physics claims in the spec. Each one is something that
+    The first four checks are the four physics claims in the spec; --alpha,
+    --glstate and --ctor are host contracts. Each one is something that
     is true or false, and each has already earned its keep -- see AGENTS.md
     for what they caught while this was being built.
 
