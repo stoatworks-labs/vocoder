@@ -55,6 +55,13 @@ void main()
 		c = vec4( y, c.b - y, c.r - y, c.a );
 	}
 
+	//Alpha travels the pyramid as TRANSPARENCY, 1 - a, and the output pass
+	//turns it back. The colour is premultiplied, so its bands only stay inside
+	//the matte if the matte takes the same bands -- and an opaque picture's
+	//transparency is zero everywhere, and zero comes back as zero at any gain,
+	//so an opaque clip stays exactly opaque however hard the bands are pushed.
+	c.a = 1.0 - c.a;
+
 	fragColor = c;
 }
 )";
@@ -213,23 +220,31 @@ void main()
 	}
 
 	//The output. `level` is G_0 here: the copy of the input, in whichever
-	//space the copy pass wrote it.
+	//space the copy pass wrote it, with transparency where alpha was.
 	vec4 original = level;
 	if( LumaMode == 1 )
 	{
 		recon    = toRgb( recon );
 		original = toRgb( original );
 	}
+	recon.a    = 1.0 - recon.a;
+	original.a = 1.0 - original.a;
 
 	recon.rgb *= Master;
 
 	vec4 result = mix( original, recon, MixAmount );
 
 	//Clipped at the host's range and nothing cleverer. A band boosted past
-	//what the carrier can hold clips, as it would on a mixing desk. Alpha is
-	//not touched: every gain on it was one, so it is the input's alpha to the
-	//bit, and the "spectrum only" view of a logo keeps its edge.
-	fragColor = vec4( clamp( result.rgb, 0.0, 1.0 ), result.a );
+	//what the carrier can hold clips, as it would on a mixing desk. The host
+	//reads this PREMULTIPLIED, so the colour's range is 0..alpha, not 0..1: a
+	//pixel brighter than its own alpha is light painted into a transparent
+	//area. The matte took the same band gains as the colour and neither the
+	//residual nor Master, so "spectrum only" keeps a logo's edge. With every
+	//band at 1x it is the input's alpha: to the bit where alpha is 0.5 or
+	//more, within 3e-8 below that (1 - a rounds there), far under an 8-bit
+	//step either way.
+	float alpha = clamp( result.a, 0.0, 1.0 );
+	fragColor   = vec4( clamp( result.rgb, 0.0, alpha ), alpha );
 }
 )";
 

@@ -1,0 +1,168 @@
+{
+  "SW Vocoder": {
+    "uid": "VC01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "kept"
+      },
+      {
+        "name": "Band 1 (1 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 2 (2 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 3 (4 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 4 (8 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 5 (16 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 6 (32 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 7 (64 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Band 8 (128 px)",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Residual",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.25
+      },
+      {
+        "name": "Tilt",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Master",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Carrier",
+        "type": "choice",
+        "options": [
+          "RGB",
+          "Luma"
+        ],
+        "default": "RGB",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Audio",
+        "type": "kept"
+      },
+      {
+        "name": "Drive",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Floor",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Attack",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Release",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Mapping",
+        "type": "choice",
+        "options": [
+          "Direct",
+          "Reverse"
+        ],
+        "default": "Direct",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Sidechain Mode",
+        "type": "choice",
+        "options": [
+          "Vocoder",
+          "Dynamics"
+        ],
+        "default": "Vocoder",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Mix",
+        "type": "kept"
+      }
+    ]
+  }
+}

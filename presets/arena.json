@@ -1,0 +1,137 @@
+{
+  "SW Vocoder": {
+    "kind": "effect",
+    "uid": "VC01",
+    "keep": [
+      "Audio",
+      "Mix",
+      "Opacity"
+    ],
+    "presets": [
+      {
+        "name": "Spectrum Only",
+        "params": {
+          "Band 1 (1 px)": 0.25,
+          "Band 2 (2 px)": 0.25,
+          "Band 3 (4 px)": 0.25,
+          "Band 4 (8 px)": 0.25,
+          "Band 5 (16 px)": 0.25,
+          "Band 6 (32 px)": 0.25,
+          "Band 7 (64 px)": 0.25,
+          "Band 8 (128 px)": 0.25,
+          "Residual": 0.0,
+          "Tilt": 0.5,
+          "Master": 0.5,
+          "Carrier": "RGB",
+          "Drive": 0.0,
+          "Floor": 1.0
+        }
+      },
+      {
+        "name": "Soft Focus",
+        "params": {
+          "Band 1 (1 px)": 0.0,
+          "Band 2 (2 px)": 0.0625,
+          "Band 3 (4 px)": 0.125,
+          "Band 4 (8 px)": 0.1875,
+          "Band 5 (16 px)": 0.25,
+          "Band 6 (32 px)": 0.25,
+          "Band 7 (64 px)": 0.25,
+          "Band 8 (128 px)": 0.25,
+          "Residual": 0.25,
+          "Tilt": 0.5,
+          "Master": 0.5,
+          "Carrier": "RGB",
+          "Drive": 0.0,
+          "Floor": 1.0
+        }
+      },
+      {
+        "name": "Ring at 4 px",
+        "params": {
+          "Band 1 (1 px)": 0.25,
+          "Band 2 (2 px)": 0.25,
+          "Band 3 (4 px)": 1.0,
+          "Band 4 (8 px)": 0.25,
+          "Band 5 (16 px)": 0.25,
+          "Band 6 (32 px)": 0.25,
+          "Band 7 (64 px)": 0.25,
+          "Band 8 (128 px)": 0.25,
+          "Residual": 0.25,
+          "Tilt": 0.5,
+          "Master": 0.5,
+          "Carrier": "RGB",
+          "Drive": 0.0,
+          "Floor": 1.0
+        }
+      },
+      {
+        "name": "Bass Pump",
+        "params": {
+          "Band 1 (1 px)": 0.25,
+          "Band 2 (2 px)": 0.25,
+          "Band 3 (4 px)": 0.25,
+          "Band 4 (8 px)": 0.25,
+          "Band 5 (16 px)": 0.25,
+          "Band 6 (32 px)": 0.25,
+          "Band 7 (64 px)": 0.25,
+          "Band 8 (128 px)": 0.25,
+          "Residual": 0.25,
+          "Tilt": 0.5,
+          "Master": 0.5,
+          "Carrier": "RGB",
+          "Drive": 0.5,
+          "Floor": 1.0,
+          "Attack": 0.25,
+          "Release": 0.45,
+          "Mapping": "Direct",
+          "Sidechain Mode": "Vocoder"
+        }
+      },
+      {
+        "name": "Detail Gate",
+        "params": {
+          "Band 1 (1 px)": 0.25,
+          "Band 2 (2 px)": 0.25,
+          "Band 3 (4 px)": 0.25,
+          "Band 4 (8 px)": 0.25,
+          "Band 5 (16 px)": 0.25,
+          "Band 6 (32 px)": 0.25,
+          "Band 7 (64 px)": 0.25,
+          "Band 8 (128 px)": 0.25,
+          "Residual": 0.25,
+          "Tilt": 0.5,
+          "Master": 0.5,
+          "Carrier": "RGB",
+          "Drive": 0.25,
+          "Floor": 0.0,
+          "Attack": 0.2,
+          "Release": 0.35,
+          "Mapping": "Direct",
+          "Sidechain Mode": "Vocoder"
+        }
+      },
+      {
+        "name": "Loud Means Sharp",
+        "params": {
+          "Band 1 (1 px)": 0.25,
+          "Band 2 (2 px)": 0.25,
+          "Band 3 (4 px)": 0.25,
+          "Band 4 (8 px)": 0.25,
+          "Band 5 (16 px)": 0.25,
+          "Band 6 (32 px)": 0.25,
+          "Band 7 (64 px)": 0.25,
+          "Band 8 (128 px)": 0.25,
+          "Residual": 0.25,
+          "Tilt": 0.5,
+          "Master": 0.5,
+          "Carrier": "RGB",
+          "Drive": 0.5,
+          "Attack": 0.3,
+          "Release": 0.6,
+          "Sidechain Mode": "Dynamics"
+        }
+      }
+    ]
+  }
+}

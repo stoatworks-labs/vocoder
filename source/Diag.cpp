@@ -7,6 +7,8 @@
 
 #if defined( _WIN32 )
 	#include <windows.h>
+#else
+	#include <sys/stat.h>
 #endif
 
 namespace vocoder::diag
@@ -17,7 +19,8 @@ constexpr const char* kAppName = "vocoder";
 
 std::mutex g_mutex;
 std::string g_path;
-bool g_ready = false;
+bool g_wanted = false;///< init() has been called: log when there is something to say
+bool g_ready  = false;///< the folder exists and g_path names today's file
 
 std::string environmentVariable( const char* name )
 {
@@ -55,20 +58,33 @@ std::string logDirectory()
 #endif
 }
 
+/// `mkdir -p`, one component at a time, with no shell.
+///
+/// This used to be `std::system( "mkdir -p '" + path + "'" )`. That forks a
+/// shell -- 3 to 8 ms, and it ran in the plugin's CONSTRUCTOR, which Arena
+/// calls at its startup scan and, in 7.29, races against deinitialising the
+/// previous instance on another thread -- and it built a shell command out of
+/// $HOME, so a home folder with a single quote in its name made the command a
+/// syntax error and the log folder was never created at all.
 void createDirectories( const std::string& path )
 {
-#if defined( _WIN32 )
 	std::string partial;
 	for( char c : path )
 	{
 		partial += c;
-		if( c == '\\' || c == '/' )
+		if( ( c == '\\' || c == '/' ) && partial.size() > 1 )
+		{
+#if defined( _WIN32 )
 			CreateDirectoryA( partial.c_str(), nullptr );
+#else
+			::mkdir( partial.c_str(), 0755 );//EEXIST is the usual answer, and fine
+#endif
+		}
 	}
+#if defined( _WIN32 )
 	CreateDirectoryA( path.c_str(), nullptr );
 #else
-	std::string command = "mkdir -p '" + path + "'";
-	(void)std::system( command.c_str() );
+	::mkdir( path.c_str(), 0755 );
 #endif
 }
 
@@ -86,12 +102,8 @@ std::string timestamp( const char* format )
 	return buffer;
 }
 
-void write( const char* level, const std::string& message )
+void appendLine( const char* level, const std::string& message )
 {
-	std::lock_guard<std::mutex> lock( g_mutex );
-	if( !g_ready )
-		return;
-
 	// Opened and closed per line rather than held open. An effect logs a
 	// handful of lines per session, and a plugin holding a file handle open
 	// for the life of the host is a worse trade than the open() cost. It also
@@ -102,15 +114,17 @@ void write( const char* level, const std::string& message )
 	file << timestamp( "%Y-%m-%dT%H:%M:%S" ) << " " << level << " " << kAppName << ": " << message
 		 << std::endl;
 }
-} // namespace
 
-void init()
+void write( const char* level, const std::string& message )
 {
-	{
-		std::lock_guard<std::mutex> lock( g_mutex );
-		if( g_ready )
-			return;
+	std::lock_guard<std::mutex> lock( g_mutex );
+	if( !g_wanted )
+		return;
 
+	// The folder and the file are made here, on the first line there is to
+	// write -- not in init(), which runs in the constructor. See init().
+	if( !g_ready )
+	{
 		const std::string directory = logDirectory();
 		createDirectories( directory );
 #if defined( _WIN32 )
@@ -119,9 +133,25 @@ void init()
 		g_path = directory + "/" + kAppName + "." + timestamp( "%Y-%m-%d" ) + ".log";
 #endif
 		g_ready = true;
+		appendLine( "INFO ", std::string( "plugin loaded build=" ) + __DATE__ + " " + __TIME__ );
 	}
 
-	info( std::string( "plugin loaded build=" ) + __DATE__ + " " + __TIME__ );
+	appendLine( level, message );
+}
+} // namespace
+
+void init()
+{
+	// Nothing but a flag. This is called from the plugin's constructor, and a
+	// constructor has to take microseconds: Arena constructs every installed
+	// plugin at its startup scan, and Arena 7.29 builds a new instance on one
+	// thread while it deinitialises the old one -- deleting the SDK's prototype
+	// -- on another, so a slow constructor is overtaken and Arena crashes in
+	// instantiateGL. The folder, the file and the "plugin loaded" line all wait
+	// for the first line there is to write (InitGL's GL strings, in practice),
+	// so a plugin that is only scanned leaves nothing on disk at all.
+	std::lock_guard<std::mutex> lock( g_mutex );
+	g_wanted = true;
 }
 
 void info( const std::string& message )

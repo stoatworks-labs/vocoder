@@ -19,6 +19,17 @@
         vctest --bench                  ms/frame at 720p, 1080p and 4K
         vctest --pipe                   raw frames in, raw frames out
 
+    and three checks against what Resolume does as a host, each of which has
+    shipped a bug in a sibling plugin:
+
+        vctest --alpha                  premultiplied in and out: no colour
+                                        above alpha, no halo on a keyed edge
+        vctest --glstate                the host's GL state comes back as it
+                                        was left
+        vctest --ctor                   the constructor takes microseconds
+        --repeat N                      draw every frame N times at one host
+                                        time, as Resolume does
+
     `--pipe` takes the fleet's frame format, identical to tinseltest, octest,
     phtest and sctest, so one filming script can drive any of the plugins:
 
@@ -38,10 +49,13 @@
 #include "Audio.h"
 #include "Controls.h"
 #include "Pyramid.h"
+#include "Shaders.h"
 #include "Vocoder.h"
 
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -61,6 +75,11 @@ using namespace vocoder;
 
 namespace
 {
+/// `--repeat N`: draw every frame N times at the same host time, the way
+/// Resolume does (preview, output, thumbnails). Anything the plugin steps per
+/// CALL rather than per elapsed second shows up as a different picture.
+int g_repeat = 1;
+
 //---------------------------------------------------------------------------
 // A PNG writer. zlib ships with the OS, so this is a few chunk headers and a
 // CRC rather than a dependency.
@@ -980,7 +999,8 @@ int runEnvelope()
 		{
 			const bool on = frame >= kOnset && frame < kOnset + kBurst;
 			sineInBand( plugin, 0, on ? 1.0f : 0.0f );
-			plugin.UpdateAudioForTest( frame / kFps );
+			for( int r = 0; r < g_repeat; ++r )
+				plugin.UpdateAudioForTest( frame / kFps );
 
 			float env[ audio::kBands ];
 			plugin.EnvelopesForTest( env );
@@ -1014,6 +1034,8 @@ int runEnvelope()
 	}
 
 	std::printf( "\nseconds to 63.2%% of a step up, and to 36.8%% of a step down, at 60 fps; within 10%%.\n" );
+	if( g_repeat > 1 )
+		std::printf( "every frame updated %d times at the same host time, as Resolume draws it.\n", g_repeat );
 	std::printf( "%s\n", failures == 0 ? "envelope: all ok" : "envelope: FAILURES" );
 	return failures == 0 ? 0 : 1;
 }
@@ -1253,10 +1275,13 @@ int runPipe( int width, int height, double fps, float feed, const std::string& s
 			feedSpectrum( s.plugin, feed, seconds );
 
 		s.upload( frame );
-		if( !s.frame( seconds ) )
+		for( int r = 0; r < g_repeat; ++r )
 		{
-			std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", index );
-			return 1;
+			if( !s.frame( seconds ) )
+			{
+				std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", index );
+				return 1;
+			}
 		}
 
 		const std::vector< unsigned char > out = s.readBytesTopDown();
@@ -1274,6 +1299,530 @@ int runPipe( int width, int height, double fps, float feed, const std::string& s
 
 	s.end();
 	return 0;
+}
+
+//---------------------------------------------------------------------------
+// --alpha
+//
+// Resolume hands an EFFECT premultiplied colour and reads its output
+// premultiplied (measured in Arena 7.29 across the fleet). So a valid output
+// pixel never has a colour channel above its own alpha: one that does is
+// light painted into a transparent area, and the layer below gets it added.
+// And because the colour is premultiplied, a band of it is only a band of the
+// PICTURE if the matte takes the same band: soften the colour alone and the
+// zeros outside a keyed logo are blurred into its edge, which with the matte
+// still hard is a dark outline round the logo.
+//---------------------------------------------------------------------------
+
+/// The test card cut out by a matte: an ellipse with an 8 px soft edge, and a
+/// strip along the bottom at half alpha. Premultiplied, as the host sends it.
+/// Rounding is monotone, so no byte of colour ends up above its alpha.
+std::vector< unsigned char > buildKeyedCard( int width, int height )
+{
+	std::vector< unsigned char > image = buildCard( width, height );
+	const float cx = 0.5f * width, cy = 0.5f * height;
+	const float rx = 0.40f * width, ry = 0.38f * height;
+	for( int y = 0; y < height; ++y )
+	{
+		for( int x = 0; x < width; ++x )
+		{
+			const float dx = ( x + 0.5f - cx ) / rx, dy = ( y + 0.5f - cy ) / ry;
+			//Signed distance in pixels, roughly: positive inside.
+			const float inside = ( 1.0f - std::sqrt( dx * dx + dy * dy ) ) * std::min( rx, ry );
+			float a            = std::clamp( inside / 8.0f, 0.0f, 1.0f );
+			if( y > height * 0.86f )
+				a = 0.5f;
+
+			unsigned char* px = &image[ ( static_cast< size_t >( y ) * width + x ) * 4 ];
+			for( int c = 0; c < 3; ++c )
+				px[ c ] = static_cast< unsigned char >( std::lround( px[ c ] / 255.0f * a * 255.0f ) );
+			px[ 3 ] = static_cast< unsigned char >( std::lround( a * 255.0f ) );
+		}
+	}
+	return image;
+}
+
+/// A white disc on transparent, hard-edged. Premultiplied white is (a,a,a,a),
+/// so its straight colour is white wherever it is not transparent -- and a
+/// correct soften leaves it white.
+std::vector< unsigned char > buildWhiteDisc( int width, int height )
+{
+	std::vector< unsigned char > image( static_cast< size_t >( width ) * height * 4, 0 );
+	const float r = 0.30f * height;
+	for( int y = 0; y < height; ++y )
+		for( int x = 0; x < width; ++x )
+		{
+			const float dx = x + 0.5f - 0.5f * width, dy = y + 0.5f - 0.5f * height;
+			if( dx * dx + dy * dy < r * r )
+				for( int c = 0; c < 4; ++c )
+					image[ ( static_cast< size_t >( y ) * width + x ) * 4 + c ] = 255;
+		}
+	return image;
+}
+
+struct AlphaReport
+{
+	size_t aboveAlpha = 0;   ///< pixels with a colour channel over alpha + 1e-6
+	float worstExcess = 0.0f;///< by how much, at worst
+	size_t notOpaque  = 0;   ///< pixels whose alpha is not exactly 1
+	float edgeDarkening = 0.0f;///< worst 1 - straight colour, where alpha > 0.02
+};
+
+AlphaReport inspect( const std::vector< float >& out )
+{
+	AlphaReport r;
+	for( size_t i = 0; i + 3 < out.size(); i += 4 )
+	{
+		const float a       = out[ i + 3 ];
+		const float hi      = std::max( { out[ i ], out[ i + 1 ], out[ i + 2 ] } );
+		const float lo      = std::min( { out[ i ], out[ i + 1 ], out[ i + 2 ] } );
+		if( hi > a + 1e-6f )
+		{
+			++r.aboveAlpha;
+			r.worstExcess = std::max( r.worstExcess, hi - a );
+		}
+		if( a != 1.0f )
+			++r.notOpaque;
+		if( a > 0.02f )
+			r.edgeDarkening = std::max( r.edgeDarkening, 1.0f - lo / a );
+	}
+	return r;
+}
+
+/// Render `card` through the plugin with `settings`, one frame, float out.
+bool renderWith( const std::vector< unsigned char >& card, int w, int h,
+                 const std::vector< std::pair< int, float > >& settings, std::vector< float >& out )
+{
+	Session s;
+	for( const auto& setting : settings )
+		s.plugin.SetFloatParameter( static_cast< unsigned int >( setting.first ), setting.second );
+	if( !s.begin( w, h, card ) || !s.frame( 0.0 ) )
+		return false;
+	out = s.readFloat();
+	s.end();
+	return true;
+}
+
+int runAlpha()
+{
+	constexpr int kW = 640, kH = 360;
+	const std::vector< unsigned char > keyed  = buildKeyedCard( kW, kH );
+	const std::vector< unsigned char > disc   = buildWhiteDisc( kW, kH );
+	const std::vector< unsigned char > opaque = buildCard( kW, kH );
+
+	using V = Vocoder;
+	const std::vector< std::pair< int, float > > boost = {
+		{ V::PT_BAND_2, 1.0f }, { V::PT_BAND_3, 1.0f }, { V::PT_MASTER, 0.75f } };
+	const std::vector< std::pair< int, float > > soften = {
+		{ V::PT_BAND_1, 0.0f }, { V::PT_BAND_2, 0.0f }, { V::PT_BAND_3, 0.0f } };
+	std::vector< std::pair< int, float > > boostLuma = boost;
+	boostLuma.push_back( { V::PT_CARRIER, 1.0f } );
+	std::vector< std::pair< int, float > > softenLuma = soften;
+	softenLuma.push_back( { V::PT_CARRIER, 1.0f } );
+	//Everything an opaque clip could be pushed by at once.
+	std::vector< std::pair< int, float > > extreme = { { V::PT_RESIDUAL, 0.0f }, { V::PT_TILT, 1.0f }, { V::PT_MASTER, 1.0f } };
+	for( int k = 0; k < controls::kBands; ++k )
+		extreme.push_back( { V::PT_BAND_1 + k, 1.0f } );
+	std::vector< std::pair< int, float > > extremeLuma = extreme;
+	extremeLuma.push_back( { V::PT_CARRIER, 1.0f } );
+
+	int failures = 0;
+	auto line = [ & ]( const char* what, bool ok, const char* detail ) {
+		if( !ok )
+			++failures;
+		std::printf( "%-58s %-26s %s\n", what, detail, ok ? "ok" : "FAILED" );
+	};
+	char detail[ 64 ];
+	std::vector< float > out;
+
+	struct Case
+	{
+		const char* what;
+		const std::vector< unsigned char >* card;
+		const std::vector< std::pair< int, float > >* settings;
+	};
+	const Case aboveCases[] = {
+		{ "keyed card, bands 2+3 at 4x, Master 1.5x: colour <= alpha", &keyed, &boost },
+		{ "keyed card, the same through Luma: colour <= alpha", &keyed, &boostLuma },
+		{ "white disc, bands 1-3 cut: colour <= alpha", &disc, &soften },
+	};
+	for( const Case& c : aboveCases )
+	{
+		if( !renderWith( *c.card, kW, kH, *c.settings, out ) )
+			return 1;
+		const AlphaReport r = inspect( out );
+		std::snprintf( detail, sizeof( detail ), "%zu px over, worst %.3g", r.aboveAlpha, r.worstExcess );
+		line( c.what, r.aboveAlpha == 0, detail );
+	}
+
+	//The halo. Straight colour of a white disc is white; a soften that leaves
+	//the matte hard mixes the transparent zeros into the edge's colour.
+	{
+		if( !renderWith( disc, kW, kH, soften, out ) )
+			return 1;
+		const AlphaReport r = inspect( out );
+		std::snprintf( detail, sizeof( detail ), "edge darkened by %.3g", r.edgeDarkening );
+		line( "white disc, bands 1-3 cut: the edge stays white (no halo)", r.edgeDarkening <= 1e-3f, detail );
+	}
+	{
+		if( !renderWith( disc, kW, kH, softenLuma, out ) )
+			return 1;
+		const AlphaReport r = inspect( out );
+		std::snprintf( detail, sizeof( detail ), "edge darkened by %.3g", r.edgeDarkening );
+		line( "white disc, the same through Luma: the edge stays white", r.edgeDarkening <= 1e-3f, detail );
+	}
+
+	//What must NOT change. An opaque clip stays exactly opaque, however hard it
+	//is pushed: that is what makes the matte's share of the bands free.
+	for( int luma = 0; luma < 2; ++luma )
+	{
+		if( !renderWith( opaque, kW, kH, luma ? extremeLuma : extreme, out ) )
+			return 1;
+		const AlphaReport r = inspect( out );
+		std::snprintf( detail, sizeof( detail ), "%zu px not alpha 1", r.notOpaque );
+		line( luma ? "opaque card, every band 4x, Luma: alpha exactly 1 everywhere"
+		           : "opaque card, every band 4x, tilt, Master 2x, no residual: alpha 1",
+		      r.notOpaque == 0, detail );
+	}
+
+	//And the null is still the null on a keyed clip: to the bit where alpha is
+	//at least a half, within 2^-25 below that (1 - a rounds there).
+	{
+		if( !renderWith( keyed, kW, kH, {}, out ) )
+			return 1;
+		const float worst = maxAbsDifference( out, bytesToFloatBottomUp( keyed, kW, kH ), 4 );
+		std::snprintf( detail, sizeof( detail ), "max diff %.3g", worst );
+		line( "keyed card, defaults: the input comes back", worst <= 6e-8f, detail );
+	}
+
+	std::printf( "\n%s\n", failures == 0 ? "alpha: all ok" : "alpha: FAILURES" );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --glstate
+//
+// A plugin must leave the host's GL state as it found it. Every ffglex
+// Scoped* binding clears to 0 on exit instead of restoring, which is the
+// default state and so invisible in a host that keeps FFGL 2's contract --
+// and wrong in one that does not, or after an earlier plugin in the chain
+// that leaked something (the fleet has shipped two that left blending on).
+// So: set every piece of state the plugin could touch to something that is
+// NOT the default, render, and read it all back. Twice: the first frame
+// allocates the pyramid, and allocation has its own leaks.
+//---------------------------------------------------------------------------
+struct GLSnapshot
+{
+	GLint active = 0, tex0 = 0, tex1 = 0, tex2 = 0, program = 0, vao = 0, arrayBuffer = 0;
+	GLint drawFbo = 0, readFbo = 0, viewport[ 4 ] = {}, pack = 0, unpack = 0;
+	GLint blendSrc = 0, blendDst = 0;
+	GLboolean blend = GL_FALSE;
+	GLfloat clear[ 4 ] = {};
+
+	static GLSnapshot take()
+	{
+		GLSnapshot g;
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &g.active );
+		GLint* units[ 3 ] = { &g.tex0, &g.tex1, &g.tex2 };
+		for( int u = 0; u < 3; ++u )
+		{
+			glActiveTexture( GL_TEXTURE0 + u );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, units[ u ] );
+		}
+		glActiveTexture( static_cast< GLenum >( g.active ) );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &g.program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &g.vao );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &g.arrayBuffer );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &g.drawFbo );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &g.readFbo );
+		glGetIntegerv( GL_VIEWPORT, g.viewport );
+		glGetIntegerv( GL_PACK_ALIGNMENT, &g.pack );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &g.unpack );
+		glGetIntegerv( GL_BLEND_SRC_RGB, &g.blendSrc );
+		glGetIntegerv( GL_BLEND_DST_RGB, &g.blendDst );
+		g.blend = glIsEnabled( GL_BLEND );
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, g.clear );
+		return g;
+	}
+};
+
+int runGLState()
+{
+	constexpr int kW = 640, kH = 360;
+	const std::vector< unsigned char > keyed = buildKeyedCard( kW, kH );
+	int failures = 0;
+
+	//The reference: the same frame in a host at FFGL's default state.
+	std::vector< float > reference;
+	{
+		Session s;
+		setBand( s.plugin, 2, 0.0f );
+		if( !s.begin( kW, kH, keyed ) || !s.frame( 0.0 ) )
+			return 1;
+		reference = s.readFloat();
+		s.end();
+	}
+
+	Session s;
+	setBand( s.plugin, 2, 0.0f );
+	if( !s.begin( kW, kH, keyed ) )
+		return 1;
+
+	//Host-side objects to leave bound: three textures, a program, a VAO, a
+	//buffer and a second framebuffer to read from.
+	GLuint textures[ 3 ] = {};
+	glGenTextures( 3, textures );
+	for( GLuint t : textures )
+	{
+		glBindTexture( GL_TEXTURE_2D, t );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	}
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	ffglex::FFGLShader hostProgram;
+	if( !hostProgram.Compile( kVertexShader, "#version 410 core\nout vec4 c;\nvoid main() { c = vec4( 1.0 ); }\n" ) )
+	{
+		std::printf( "could not compile the host's stand-in program\n" );
+		return 1;
+	}
+	GLuint vao = 0, buffer = 0, readFbo = 0, readTexture = 0;
+	glGenVertexArrays( 1, &vao );
+	glGenBuffers( 1, &buffer );
+	glGenTextures( 1, &readTexture );
+	glBindTexture( GL_TEXTURE_2D, readTexture );
+	glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	glGenFramebuffers( 1, &readFbo );
+	glBindFramebuffer( GL_FRAMEBUFFER, readFbo );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, readTexture, 0 );
+
+	auto pollute = [ & ]() {
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, s.outputFBO );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+		glViewport( 0, 0, kW, kH );
+		glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		glClear( GL_COLOR_BUFFER_BIT );
+
+		for( int u = 0; u < 3; ++u )
+		{
+			glActiveTexture( GL_TEXTURE0 + u );
+			glBindTexture( GL_TEXTURE_2D, textures[ u ] );
+		}
+		glActiveTexture( GL_TEXTURE2 );
+		glUseProgram( hostProgram.GetGLID() );
+		glBindVertexArray( vao );
+		glBindBuffer( GL_ARRAY_BUFFER, buffer );
+		glClearColor( 0.1f, 0.2f, 0.3f, 0.4f );
+		glPixelStorei( GL_PACK_ALIGNMENT, 2 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 8 );
+		glEnable( GL_BLEND );
+		glBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+	};
+
+	auto drawFrame = [ & ]( double seconds ) {
+		FFGLTextureStruct inputStruct = {};
+		inputStruct.Width = inputStruct.HardwareWidth = kW;
+		inputStruct.Height = inputStruct.HardwareHeight = kH;
+		inputStruct.Handle                              = s.sourceTexture;
+		FFGLTextureStruct* inputs[ 1 ]                  = { &inputStruct };
+		ProcessOpenGLStruct process                     = {};
+		process.numInputTextures                        = 1;
+		process.inputTextures                           = inputs;
+		process.HostFBO                                 = s.outputFBO;
+		s.plugin.SetClockScaleForTest( 1.0 );
+		s.plugin.SetTime( seconds );
+		return s.plugin.ProcessOpenGL( &process ) == FF_SUCCESS;
+	};
+
+	for( int frame = 0; frame < 2; ++frame )
+	{
+		pollute();
+		const GLSnapshot before = GLSnapshot::take();
+		if( !drawFrame( frame / 60.0 ) )
+			return 1;
+		const GLSnapshot after = GLSnapshot::take();
+		const char* when       = frame == 0 ? "first frame (allocates)" : "second frame";
+
+		auto check = [ & ]( const char* what, bool same ) {
+			if( !same )
+				++failures;
+			std::printf( "%-24s %-36s %s\n", when, what, same ? "ok" : "FAILED (changed)" );
+		};
+		check( "active texture unit", before.active == after.active );
+		check( "texture on unit 0", before.tex0 == after.tex0 );
+		check( "texture on unit 1", before.tex1 == after.tex1 );
+		check( "texture on unit 2", before.tex2 == after.tex2 );
+		check( "program", before.program == after.program );
+		check( "vertex array", before.vao == after.vao );
+		check( "array buffer", before.arrayBuffer == after.arrayBuffer );
+		check( "draw framebuffer", before.drawFbo == after.drawFbo );
+		check( "read framebuffer", before.readFbo == after.readFbo );
+		check( "viewport", std::equal( before.viewport, before.viewport + 4, after.viewport ) );
+		check( "clear colour", std::equal( before.clear, before.clear + 4, after.clear ) );
+		check( "blending enabled", before.blend == after.blend );
+		check( "blend function", before.blendSrc == after.blendSrc && before.blendDst == after.blendDst );
+		check( "pack / unpack alignment", before.pack == after.pack && before.unpack == after.unpack );
+
+		//And the host's blending must not reach the picture.
+		glDisable( GL_BLEND );
+		glPixelStorei( GL_PACK_ALIGNMENT, 4 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+		const float worst = maxAbsDifference( s.readFloat(), reference, 4 );
+		const bool same   = worst == 0.0f;
+		if( !same )
+			++failures;
+		std::printf( "%-24s %-36s %s\n", when, "picture under the host's state",
+		             same ? "ok" : ( "FAILED (max diff " + std::to_string( worst ) + ")" ).c_str() );
+	}
+
+	glActiveTexture( GL_TEXTURE0 );
+	for( int u = 2; u >= 0; --u )
+	{
+		glActiveTexture( GL_TEXTURE0 + u );
+		glBindTexture( GL_TEXTURE_2D, 0 );
+	}
+	glUseProgram( 0 );
+	glBindVertexArray( 0 );
+	glBindBuffer( GL_ARRAY_BUFFER, 0 );
+	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	glDeleteFramebuffers( 1, &readFbo );
+	glDeleteTextures( 1, &readTexture );
+	glDeleteTextures( 3, textures );
+	glDeleteBuffers( 1, &buffer );
+	glDeleteVertexArrays( 1, &vao );
+	hostProgram.FreeGLResources();
+	s.end();
+
+	std::printf( "\n%s\n", failures == 0 ? "glstate: all ok" : "glstate: FAILURES" );
+	return failures == 0 ? 0 : 1;
+}
+
+//---------------------------------------------------------------------------
+// --ctor
+//
+// A constructor must take microseconds. Arena constructs every installed
+// plugin at its startup scan, and Arena 7.29 builds a new instance on one
+// thread while it deinitialises the old one -- deleting the SDK's prototype
+// -- on another: a 16 ms constructor was overtaken there and took Arena down.
+// This one used to fork a shell to `mkdir -p` the log folder (3-8 ms), with
+// the path pasted into the command, so a quote in it broke the command and no
+// log was ever written.
+//
+// Must be the FIRST Vocoder this process builds: the log is set up once per
+// process, and it is that first construction a host pays for.
+//---------------------------------------------------------------------------
+bool pathExists( const std::string& path )
+{
+	struct stat info;
+	return ::stat( path.c_str(), &info ) == 0;
+}
+
+/// Everything in `directory` that looks like our log, concatenated.
+std::string readLogs( const std::string& directory )
+{
+	std::string all;
+	if( DIR* dir = opendir( directory.c_str() ) )
+	{
+		while( const dirent* entry = readdir( dir ) )
+		{
+			const std::string name = entry->d_name;
+			if( name.rfind( "vocoder.", 0 ) != 0 )
+				continue;
+			std::ifstream file( directory + "/" + name );
+			all += std::string( std::istreambuf_iterator< char >( file ), std::istreambuf_iterator< char >() );
+		}
+		closedir( dir );
+	}
+	return all;
+}
+
+void removeTree( const std::string& directory )
+{
+	if( DIR* dir = opendir( directory.c_str() ) )
+	{
+		while( const dirent* entry = readdir( dir ) )
+		{
+			const std::string name = entry->d_name;
+			if( name == "." || name == ".." )
+				continue;
+			const std::string path = directory + "/" + name;
+			if( entry->d_type == DT_DIR )
+				removeTree( path );
+			else
+				std::remove( path.c_str() );
+		}
+		closedir( dir );
+	}
+	::rmdir( directory.c_str() );
+}
+
+int runCtor()
+{
+	constexpr double kLimitMicroseconds = 1000.0;
+
+	//A log folder that does not exist yet, under a parent with a quote and a
+	//space in its name -- the shape of a real $HOME that broke the shell.
+	char scratch[] = "/tmp/vcctor.XXXXXX";
+	if( mkdtemp( scratch ) == nullptr )
+	{
+		std::printf( "could not make a scratch folder\n" );
+		return 1;
+	}
+	const std::string root   = scratch;
+	const std::string folder = root + "/it's a home/logs";
+	setenv( "VOCODER_LOG_DIR", folder.c_str(), 1 );
+
+	using clock          = std::chrono::steady_clock;
+	const auto start     = clock::now();
+	Vocoder* first       = new Vocoder();
+	const double firstUs = std::chrono::duration< double, std::micro >( clock::now() - start ).count();
+
+	const bool nothingOnDisk = !pathExists( root + "/it's a home" );
+
+	double laterUs = 0.0;
+	for( int i = 0; i < 50; ++i )
+	{
+		const auto t0 = clock::now();
+		Vocoder* other = new Vocoder();
+		laterUs        = std::max( laterUs, std::chrono::duration< double, std::micro >( clock::now() - t0 ).count() );
+		delete other;
+	}
+
+	//Now the first instance meets GL, as in a host, and logs for the first time.
+	CGLContextObj context = createContext();
+	bool initialised      = false;
+	if( context != nullptr )
+	{
+		FFGLViewportStruct viewport = {};
+		viewport.width = viewport.height = 64;
+		initialised                      = first->InitGL( &viewport ) == FF_SUCCESS;
+		first->DeInitGL();
+		CGLSetCurrentContext( nullptr );
+		CGLDestroyContext( context );
+	}
+	delete first;
+
+	const std::string logs = readLogs( folder );
+	const bool logged      = logs.find( "plugin loaded build=" ) != std::string::npos
+	                    && logs.find( "GL vendor=" ) != std::string::npos;
+
+	int failures = 0;
+	auto line    = [ & ]( const std::string& what, bool ok ) {
+		if( !ok )
+			++failures;
+		std::printf( "%-62s %s\n", what.c_str(), ok ? "ok" : "FAILED" );
+	};
+	char text[ 96 ];
+	std::snprintf( text, sizeof( text ), "first constructor in the process: %.0f us (limit %.0f)", firstUs, kLimitMicroseconds );
+	line( text, firstUs <= kLimitMicroseconds );
+	std::snprintf( text, sizeof( text ), "slowest of the next 50: %.0f us", laterUs );
+	line( text, laterUs <= kLimitMicroseconds );
+	line( "construction left nothing on disk (the log waits for a line)", nothingOnDisk );
+	line( "InitGL ran", initialised );
+	line( "the log was written, under a folder with a quote in its path", logged );
+
+	removeTree( root );
+	std::printf( "\n%s\n", failures == 0 ? "ctor: all ok" : "ctor: FAILURES" );
+	return failures == 0 ? 0 : 1;
 }
 
 //---------------------------------------------------------------------------
@@ -1298,6 +1847,13 @@ void usage()
 		"  --audio           a sine in audio band k drives picture band k and no other\n"
 		"  --envelope        the followers' attack and release, measured\n"
 		"  --bench           ms/frame at 720p, 1080p and 4K\n"
+		"  --alpha           premultiplied in and out: colour never above alpha, a soften\n"
+		"                    leaves no halo round a keyed clip, an opaque clip stays opaque\n"
+		"  --glstate         the host's GL state comes back as it was left, and the\n"
+		"                    host's blending does not reach the picture\n"
+		"  --ctor            the constructor takes microseconds and touches no disk\n"
+		"  --repeat N        draw every frame N times at the same host time, as\n"
+		"                    Resolume does (stills, --pipe and --envelope)\n"
 		"\n"
 		"  --pipe            raw RGBA frames on stdin, raw RGBA frames on stdout,\n"
 		"                    at --width x --height. Honours --set and --feed.\n"
@@ -1320,7 +1876,7 @@ int main( int argc, char** argv )
 	double fps   = 60.0;
 	float feed   = -1.0f;
 	bool wantList = false, wantIdentity = false, wantBand = false, wantAudio = false, wantEnvelope = false,
-	     wantBench = false, wantPipe = false;
+	     wantBench = false, wantPipe = false, wantAlpha = false, wantGLState = false, wantCtor = false;
 
 	for( int i = 1; i < argc; ++i )
 	{
@@ -1374,6 +1930,14 @@ int main( int argc, char** argv )
 			wantBench = true;
 		else if( argument == "--pipe" )
 			wantPipe = true;
+		else if( argument == "--alpha" )
+			wantAlpha = true;
+		else if( argument == "--glstate" )
+			wantGLState = true;
+		else if( argument == "--ctor" )
+			wantCtor = true;
+		else if( argument == "--repeat" && hasNext )
+			g_repeat = std::atoi( argv[ ++i ] );
 		else if( argument == "--script" && hasNext )
 			scriptPath = argv[ ++i ];
 		else
@@ -1384,11 +1948,16 @@ int main( int argc, char** argv )
 		}
 	}
 
-	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 )
+	if( width <= 0 || height <= 0 || frames <= 0 || fps <= 0.0 || g_repeat <= 0 )
 	{
-		std::fprintf( stderr, "width, height, frames and fps must all be positive\n" );
+		std::fprintf( stderr, "width, height, frames, fps and repeat must all be positive\n" );
 		return 2;
 	}
+
+	//Before anything else builds a Vocoder: it is the process's first
+	//construction that this measures.
+	if( wantCtor )
+		return runCtor();
 
 	if( !cardPath.empty() )
 	{
@@ -1434,6 +2003,10 @@ int main( int argc, char** argv )
 		result = runAudio();
 	else if( wantBench )
 		result = runBench( std::max( frames, 60 ) );
+	else if( wantAlpha )
+		result = runAlpha();
+	else if( wantGLState )
+		result = runGLState();
 	else if( wantPipe )
 		result = runPipe( width, height, fps, feed, scriptPath, settings );
 	else
@@ -1459,10 +2032,13 @@ int main( int argc, char** argv )
 			const double seconds = frame / fps;
 			if( feed >= 0.0f )
 				feedSpectrum( s.plugin, feed, seconds );
-			if( !s.frame( seconds ) )
+			for( int r = 0; r < g_repeat; ++r )
 			{
-				std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", frame );
-				return 1;
+				if( !s.frame( seconds ) )
+				{
+					std::fprintf( stderr, "ProcessOpenGL failed on frame %d\n", frame );
+					return 1;
+				}
 			}
 		}
 

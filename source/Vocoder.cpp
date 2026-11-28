@@ -1,5 +1,7 @@
 #include "Vocoder.h"
 
+#include "ArenaPresets.h"
+
 #include "Diag.h"
 #include "Shaders.h"
 
@@ -58,9 +60,108 @@ double wallSeconds()
 	static const steady_clock::time_point start = steady_clock::now();
 	return duration_cast< duration< double > >( steady_clock::now() - start ).count();
 }
+
+/**
+    The host's GL state, as far as this plugin touches it: read on the way in,
+    put back on the way out.
+
+    Every `ffglex::Scoped*` binding clears to 0 when it ends rather than
+    restoring what was there, so a frame left texture units 0 and 1, the
+    program, the VAO and the array buffer at 0 and the active unit at 0,
+    whatever the host had; and on every frame that allocates, PassBuffer::
+    Clear() leaves the clear colour at transparent black and rebinds
+    GL_FRAMEBUFFER -- draw AND read -- to the draw binding alone, so a host
+    reading from a different framebuffer lost it. In a host that keeps
+    FFGL 2's default-state contract those are all the defaults anyway, which
+    is why none of it ever showed -- but the rule is "as the host left it",
+    and a host (or an earlier plugin in the chain) that is not at the defaults
+    is exactly the one it matters to.
+
+    Blending is the one piece of the host's state this plugin must not run
+    under. Every pass writes signed band values and, in channel 3, a
+    transparency rather than an alpha; a blend that some earlier plugin left
+    switched on would mix those with whatever the buffer held last frame. So
+    it is switched off for the duration and back on afterwards if it was on.
+*/
+struct HostGLState
+{
+	GLint activeTexture       = GL_TEXTURE0;
+	GLint texture[ 2 ]        = { 0, 0 };//units 0 and 1, the only two used
+	GLint program             = 0;
+	GLint vertexArray         = 0;
+	GLint arrayBuffer         = 0;
+	GLint drawFramebuffer     = 0;
+	GLint readFramebuffer     = 0;
+	GLint viewport[ 4 ]       = { 0, 0, 0, 0 };
+	GLfloat clearColour[ 4 ]  = { 0.0f, 0.0f, 0.0f, 0.0f };
+	GLboolean blend           = GL_FALSE;
+
+	HostGLState()
+	{
+		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeTexture );
+		for( int unit = 1; unit >= 0; --unit )
+		{
+			glActiveTexture( GL_TEXTURE0 + unit );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &texture[ unit ] );
+		}
+		//Left on unit 0, not the host's unit, for the whole frame. Buffer
+		//allocation binds its new texture on whichever unit is active, under a
+		//Scoped* binding that clears it to 0 -- so on a frame that allocates, a
+		//host that left unit 2 active would lose unit 2's texture (vctest
+		//--glstate caught exactly that). Unit 0 is one this puts back.
+
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
+		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &vertexArray );
+		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &arrayBuffer );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_VIEWPORT, viewport );
+		glGetFloatv( GL_COLOR_CLEAR_VALUE, clearColour );
+
+		blend = glIsEnabled( GL_BLEND );
+		if( blend )
+			glDisable( GL_BLEND );
+	}
+
+	~HostGLState()
+	{
+		if( blend )
+			glEnable( GL_BLEND );
+
+		glClearColor( clearColour[ 0 ], clearColour[ 1 ], clearColour[ 2 ], clearColour[ 3 ] );
+		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
+		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+
+		for( int unit = 0; unit < 2; ++unit )
+		{
+			glActiveTexture( GL_TEXTURE0 + unit );
+			glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( texture[ unit ] ) );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+	}
+
+	HostGLState( const HostGLState& )            = delete;
+	HostGLState& operator=( const HostGLState& ) = delete;
+};
 } // namespace
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	vocoder::diag::init();
+	vocoder::diag::info( message );
+}
+} // namespace
+
 Vocoder::Vocoder()
 {
 	SetMinInputs( 1 );
@@ -177,11 +278,19 @@ Vocoder::Vocoder()
 	FFGLLog::LogToHost( "Created Vocoder effect" );
 
 	diag::init();
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
 FFResult Vocoder::InitGL( const FFGLViewportStruct* vp )
 {
+	//quad.Initialise() binds a VAO and a VBO under Scoped* bindings that
+	//clear to 0 on the way out.
+	const HostGLState host;
+
 	//The GL strings first, and unconditionally: when a shader will not compile
 	//it is almost always the driver or the GL version, and knowing which
 	//machine reported what is most of the diagnosis.
@@ -377,8 +486,10 @@ FFResult Vocoder::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int width  = static_cast< int >( picture.Width );
 	const int height = static_cast< int >( picture.Height );
 
-	//The host's viewport, read before anything of ours changes it.
+	//The host's state, read before anything of ours changes it, and put back
+	//when this goes out of scope -- on every return below, failures included.
 	//
+	//The viewport matters inside the frame as well as after it.
 	//`ScopedFBOBinding` restores the framebuffer binding and *only* the
 	//framebuffer binding -- it does not touch the viewport (SDK b1afaf9,
 	//FFGLScopedFBOBinding.cpp). Every pass's ResizeViewPort() leaks into the
@@ -386,8 +497,8 @@ FFResult Vocoder::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	//so has no buffer of its own to size itself from, would inherit the last
 	//expand's viewport -- which here is the full picture, by luck, and luck is
 	//not a viewport.
-	GLint hostViewport[ 4 ] = { 0, 0, 0, 0 };
-	glGetIntegerv( GL_VIEWPORT, hostViewport );
+	const HostGLState host;
+	const GLint* hostViewport = host.viewport;
 
 	const double now = advanceClock();
 	updateAudio( now );
@@ -432,14 +543,22 @@ FFResult Vocoder::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		return FF_FAIL;
 	}
 
-	//Per-channel gains. In Luma mode only channel 0 (Y) is a band; Cb, Cr
-	//and alpha ride through at 1, which reconstructs them exactly. In RGB
-	//mode the three colour channels share a gain and alpha is still 1.
-	auto gainVector = [ & ]( float g, float* out ) {
+	//Per-channel gains. In Luma mode only channel 0 (Y) is a band; Cb and Cr
+	//ride through at 1, which reconstructs them exactly. In RGB mode the three
+	//colour channels share a gain.
+	//
+	//Channel 3 is the matte, carried as transparency (the copy pass writes
+	//1 - a), and it takes the band's gain too. The colour is premultiplied:
+	//a band of it that the matte does not also take puts colour outside the
+	//matte (light in a transparent area) and pulls it in from inside (a dark
+	//fringe round a keyed clip). Not the residual's gain, though, and not
+	//Master's: those would fade an opaque clip, and an opaque clip's
+	//transparency is zero, which every band gain leaves at exactly zero.
+	auto gainVector = [ & ]( float g, float alphaGain, float* out ) {
 		out[ 0 ] = g;
 		out[ 1 ] = luma ? 1.0f : g;
 		out[ 2 ] = luma ? 1.0f : g;
-		out[ 3 ] = 1.0f;
+		out[ 3 ] = alphaGain;
 	};
 
 	//---------------------------------------------------------------------
@@ -503,8 +622,8 @@ FFResult Vocoder::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		const bool final = ( k == 0 );
 
 		float levelGain[ 4 ], reconGain[ 4 ];
-		gainVector( gains.band[ k ], levelGain );
-		gainVector( top ? gains.residual : 1.0f, reconGain );
+		gainVector( gains.band[ k ], gains.band[ k ], levelGain );
+		gainVector( top ? gains.residual : 1.0f, 1.0f, reconGain );
 
 		//Vertical: (W_{k+1} x H_{k+1}) -> temp[ k ] (W_{k+1} x H_k).
 		{
@@ -584,8 +703,7 @@ FFResult Vocoder::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		glViewport( hostViewport[ 0 ], hostViewport[ 1 ], hostViewport[ 2 ], hostViewport[ 3 ] );
 
 		float levelGain[ 4 ];
-		gainVector( gains.residual - 1.0f, levelGain );
-		levelGain[ 3 ] = 0.0f;//alpha: 1 from the expand term, nothing more
+		gainVector( gains.residual - 1.0f, 0.0f, levelGain );//alpha: the expand term alone
 
 		ScopedShaderBinding shader( expandHShader.GetGLID() );
 		ScopedSamplerActivation sampler0( 0 );

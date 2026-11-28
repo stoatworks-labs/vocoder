@@ -127,6 +127,13 @@ void main()
 		c = vec4( y, c.b - y, c.r - y, c.a );
 	}
 
+	//Alpha travels the pyramid as TRANSPARENCY, 1 - a, and the output pass
+	//turns it back. The colour is premultiplied, so its bands only stay inside
+	//the matte if the matte takes the same bands -- and an opaque picture's
+	//transparency is zero everywhere, and zero comes back as zero at any gain,
+	//so an opaque clip stays exactly opaque however hard the bands are pushed.
+	c.a = 1.0 - c.a;
+
 	fragColor = c;
 }
 `;
@@ -276,23 +283,31 @@ void main()
 	}
 
 	//The output. \`level\` is G_0 here: the copy of the input, in whichever
-	//space the copy pass wrote it.
+	//space the copy pass wrote it, with transparency where alpha was.
 	vec4 original = level;
 	if( LumaMode == 1 )
 	{
 		recon    = toRgb( recon );
 		original = toRgb( original );
 	}
+	recon.a    = 1.0 - recon.a;
+	original.a = 1.0 - original.a;
 
 	recon.rgb *= Master;
 
 	vec4 result = mix( original, recon, MixAmount );
 
 	//Clipped at the host's range and nothing cleverer. A band boosted past
-	//what the carrier can hold clips, as it would on a mixing desk. Alpha is
-	//not touched: every gain on it was one, so it is the input's alpha to the
-	//bit, and the "spectrum only" view of a logo keeps its edge.
-	fragColor = vec4( clamp( result.rgb, 0.0, 1.0 ), result.a );
+	//what the carrier can hold clips, as it would on a mixing desk. The host
+	//reads this PREMULTIPLIED, so the colour's range is 0..alpha, not 0..1: a
+	//pixel brighter than its own alpha is light painted into a transparent
+	//area. The matte took the same band gains as the colour and neither the
+	//residual nor Master, so "spectrum only" keeps a logo's edge. With every
+	//band at 1x it is the input's alpha: to the bit where alpha is 0.5 or
+	//more, within 3e-8 below that (1 - a rounds there), far under an 8-bit
+	//step either way.
+	float alpha = clamp( result.a, 0.0, 1.0 );
+	fragColor   = vec4( clamp( result.rgb, 0.0, alpha ), alpha );
 }
 `;
 
@@ -386,11 +401,15 @@ function compose(bandSliders, residualSlider, tiltSlider, audio, extraTiltDbPerB
 
 /**
  * The per-channel gain vector `gainVector` builds in ProcessOpenGL. In Luma
- * mode only channel 0 (Y) is a band; Cb, Cr and alpha ride through at 1, which
+ * mode only channel 0 (Y) is a band; Cb and Cr ride through at 1, which
  * reconstructs them exactly, so the picture keeps the input's colour.
+ * Channel 3 is the matte, carried as transparency (the copy pass writes
+ * 1 - a), and it takes the band's gain but never the residual's: a
+ * premultiplied colour band the matte does not share leaves light outside a
+ * keyed picture and a dark fringe inside its edge.
  */
-function gainVector(g, luma) {
-  return [g, luma ? 1 : g, luma ? 1 : g, 1];
+function gainVector(g, alphaGain, luma) {
+  return [g, luma ? 1 : g, luma ? 1 : g, alphaGain];
 }
 
 //---------------------------------------------------------------------------
@@ -513,8 +532,8 @@ function createRenderer(gl, quad) {
         const top = k + 1 === levels;
         const final = k === 0;
 
-        const levelGain = gainVector(gains.band[k], luma);
-        const reconGain = gainVector(top ? gains.residual : 1, luma);
+        const levelGain = gainVector(gains.band[k], gains.band[k], luma);
+        const reconGain = gainVector(top ? gains.residual : 1, 1, luma);
 
         // Vertical: (W_{k+1} x H_{k+1}) -> temp[ k ] (W_{k+1} x H_k).
         {
@@ -583,8 +602,7 @@ function createRenderer(gl, quad) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.viewport(0, 0, width, height);
 
-        const levelGain = gainVector(gains.residual - 1, luma);
-        levelGain[3] = 0; // alpha: 1 from the expand term, nothing more
+        const levelGain = gainVector(gains.residual - 1, 0, luma); // alpha: the expand term alone
 
         expandHShader.use();
         bindTexture(gl, 0, copyBuffer.texture);
@@ -650,9 +668,10 @@ mountDemo({
   blurb:
     "It is Vocoder's own GLSL, copied from the repository and run in WebGL2 on generated clips in this page — the plugin's spatial-frequency EQ, with the plugin's own controls and the plugin's own maths. The audio side, which is the plugin's headline, is not here and is not faked.",
 
-  // The output carries the input's alpha exactly: every gain on the alpha
-  // channel is 1, so it reconstructs to the bit and the "spectrum only" view of
-  // a logo keeps its edge.
+  // The matte takes the same band gains as the colour (never the residual's or
+  // Master's), so a keyed picture's bands stay inside it and a soften leaves no
+  // dark fringe; with every band at 1x it is the input's alpha, and the
+  // "spectrum only" view of a logo keeps its edge.
   showBackdrop: true,
 
   // Every buffer in the pyramid is RGBA32F, as in the plugin. A float render
@@ -703,7 +722,7 @@ mountDemo({
     'With nothing routed, though, this is not an approximation of the plugin — it is the plugin. Every envelope sits at zero and the default Floor of 1 makes the audio contribution exactly eight ones, so the gains are slider × tilt, which is what this page computes.',
     'The null is not claimed to be bit-exact here. In the plugin, every gain at 1× returns the input to the bit, and the harness asserts a maximum difference of exactly 0 rather than a tolerance — except on hardware where the two sides of the cancellation round differently, where it reads one float ULP. A browser is a third such platform and nothing on this page measures anything, so all this page can show you is that the picture comes back looking unchanged. Load the "Unity — the null" preset and see.',
     'On a small raster there are fewer than eight bands, and the inspector says how many. The pyramid halves until a level would be under two texels on a side, so a 320 × 180 picture has seven bands and its residual is the 3 × 2 Gaussian. The sliders for bands that do not exist are disabled here, which is what the plugin does with them too — it just has no way to tell you.',
-    'The band gains are applied to the premultiplied picture the host hands over, and alpha is never gained. Boost a band hard on the "Shape on transparency" clip and the colour can exceed the alpha carrying it, exactly as it would in Resolume.',
+    'The band gains are applied to the premultiplied picture the host hands over, and the matte takes the same band gains as the colour — never the Residual\'s or Master\'s, so an opaque picture stays exactly opaque. A band therefore never paints colour outside a keyed picture, and a soften leaves no dark fringe round its edge: try "Soften" or "Ring at 4 px" on the "Shape on transparency" clip. The plugin does the same in Resolume.',
     'The numbers behind all of this — the reconstruction measured at exactly 0, the eight bands measured against an independent CPU implementation of Burt–Adelson at 1.2e-07, and each band\'s peak measured rather than assumed — come from an offline harness in the repository. Nothing on this page measures anything.',
   ],
 

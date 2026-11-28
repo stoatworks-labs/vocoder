@@ -27,6 +27,20 @@
 #                 its equal.
 #   envelope      do the followers keep the attack and release times the
 #                 controls promise.
+#   alpha         premultiplied in and out, as Resolume sends and reads an
+#                 effect: no colour above its own alpha, no dark fringe when a
+#                 keyed clip is softened, and an opaque clip exactly opaque
+#                 however hard it is pushed.
+#   glstate       does the host get its GL state back as it left it -- bindings,
+#                 program, VAO, framebuffers, viewport, clear colour, blending,
+#                 pixel alignment -- and does the host's blending stay out of
+#                 the picture. ffglex's Scoped* bindings clear to 0 instead.
+#   ctor          does the constructor take microseconds and touch no disk.
+#                 Arena 7.29 races a slow one against deinitialising the last.
+#   repeat        Resolume draws every instant two or more times at the same
+#                 host time. A frame drawn three times must be byte-identical
+#                 to one drawn once, and the followers must keep their time
+#                 constants -- anything stepped per call fails both.
 #   sweep         does every control change the picture. A GLSL uniform whose
 #                 name does not match the C++ is ignored without a word, so
 #                 this is the only thing standing between a typo and a shipped
@@ -199,7 +213,7 @@ else
 fi
 
 step "checks"
-for check in identity band audio envelope; do
+for check in identity band audio envelope alpha glstate ctor; do
 	if "$BUILD/vctest" --$check >/tmp/vocoder-$check.txt 2>&1; then
 		pass "vctest --$check    $( tail -1 /tmp/vocoder-$check.txt )"
 	else
@@ -207,6 +221,26 @@ for check in identity band audio envelope; do
 		tail -4 /tmp/vocoder-$check.txt | sed 's/^/        /'
 	fi
 done
+
+step "repeat (Resolume draws each instant more than once)"
+rdir=$(mktemp -d)
+if "$BUILD/vctest" --out "$rdir/once.png" --feed 1 --frames 40 --set "Floor=0" >/dev/null 2>&1 \
+   && "$BUILD/vctest" --out "$rdir/thrice.png" --feed 1 --frames 40 --set "Floor=0" --repeat 3 >/dev/null 2>&1; then
+	if cmp -s "$rdir/once.png" "$rdir/thrice.png"; then
+		pass "40 audio-driven frames drawn 3 times each are byte-identical to drawn once"
+	else
+		fail "drawing each frame 3 times changed the picture -- something steps per call, not per second"
+	fi
+else
+	fail "vctest could not render the repeat pair"
+fi
+rm -rf "$rdir"
+if "$BUILD/vctest" --envelope --repeat 3 >/tmp/vocoder-envelope-repeat.txt 2>&1; then
+	pass "vctest --envelope --repeat 3    $( tail -1 /tmp/vocoder-envelope-repeat.txt )"
+else
+	fail "the followers lose their time constants when each frame is drawn 3 times -- see /tmp/vocoder-envelope-repeat.txt"
+	tail -4 /tmp/vocoder-envelope-repeat.txt | sed 's/^/        /'
+fi
 
 step "sweep"
 # --binary, because the sweep defaults to build/ and this is build-verify.
@@ -286,6 +320,22 @@ fi
 
 step "bench (for the record, not pass/fail)"
 "$BUILD/vctest" --bench 2>&1 | sed -n '3,8p' | sed 's/^/   /'
+
+# ---------------------------------------------------------------------------
+# Arena presets: the XML compiled into the plugin (presets/arena/**.xml) must be
+# what presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+# ---------------------------------------------------------------------------
+step "Arena presets"
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	pass "presets/arena/**.xml agrees with presets/arena.json"
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
+fi
 
 printf '\n'
 if [ "$failures" -eq 0 ]; then

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(Vocoder
-    VERSION 0.1.0
+    VERSION 0.1.1
     LANGUAGES CXX
 )
 
@@ -86,12 +86,21 @@ add_library(vocoder_core OBJECT
     source/Shaders.cpp
     source/Vocoder.h
     source/Vocoder.cpp
+    source/ArenaPresets.h
+    source/ArenaPresets.cpp
 )
 
 target_include_directories(vocoder_core PUBLIC source)
 target_link_libraries(vocoder_core PUBLIC ffgl::sdk)
 target_compile_definitions(vocoder_core PUBLIC VOCODER_VERSION="${PROJECT_VERSION}")
 set_target_properties(vocoder_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Arena-native presets (presets/arena/**.xml, built by arena_presets.py),
+# written into Resolume's preset folder on first load under a ledger keyed by
+# VC01. See source/ArenaPresets.h.
+# Anywhere but Resolume it writes nothing.
+include(cmake/ArenaPresets.cmake)
+arena_presets_embed(vocoder_core "${CMAKE_CURRENT_SOURCE_DIR}/presets/arena" VC01)
 
 # On Windows/Linux the SDK headers pull in <GL/glew.h>. The SDK links GLEW
 # privately, so consumers need it too -- for the include path and for the
@@ -171,4 +180,8 @@ if(VOCODER_BUILD_TOOLS AND APPLE)
     add_test(NAME band     COMMAND vctest --band)
     add_test(NAME audio    COMMAND vctest --audio)
     add_test(NAME envelope COMMAND vctest --envelope)
+    add_test(NAME alpha    COMMAND vctest --alpha)
+    add_test(NAME glstate  COMMAND vctest --glstate)
+    add_test(NAME ctor     COMMAND vctest --ctor)
+    add_test(NAME envelope-repeat COMMAND vctest --envelope --repeat 3)
 endif()

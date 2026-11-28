@@ -30,7 +30,9 @@
 namespace vocoder::diag
 {
 
-/// Open the log file and record the plugin build, once per process.
+/// Turn logging on. Cheap enough for a constructor, on purpose: it touches
+/// nothing on disk. The folder, today's file and the "plugin loaded build="
+/// line are made by the first line actually logged, once per process.
 void init();
 
 void info( const std::string& message );
