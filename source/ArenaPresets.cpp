@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // VENDORED FROM stoatworks-backend/resolume-presets/cpp. Edit the master.
 #include "ArenaPresets.h"
 
