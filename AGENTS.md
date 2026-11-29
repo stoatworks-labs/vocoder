@@ -161,7 +161,7 @@ adding the effect with each one gives exactly the values `presets/arena.json`
 asks for. That run proved the presets and the install path. Resolume's own
 audio did not reach the plugin there either.
 
-**Verified in a real host, on Windows, v0.1.1:** WINDOWS_PENDING
+**Verified in a real host, on Windows, v0.1.1:** In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate apart from one control it can't show: it loads, draws, stays up and recalls all 6 presets exactly, and 13 controls change the picture (Carrier and Mix once a band is cut). Opacity shows nothing there because at its defaults Vocoder leaves a still picture unchanged, and the seven audio controls need a sound input the virtual machine doesn't have.
 
 **Verified in a real host, on Windows, 2026-09-21 (v0.1.0):**
 

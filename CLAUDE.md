@@ -145,7 +145,7 @@ local build and driven through its REST API: all six presets listed, each
 recalled with exactly the values it asks for (`arena_presets.py check`).
 Resolume's own audio did not reach the plugin.
 
-**v0.1.1 on Windows:** WINDOWS_PENDING
+**v0.1.1 on Windows:** In Resolume Arena 7.27.1 on software rendering, v0.1.1 passes the fleet's Arena gate apart from one control it can't show: it loads, draws, stays up and recalls all 6 presets exactly, and 13 controls change the picture (Carrier and Mix once a band is cut). Opacity shows nothing there because at its defaults Vocoder leaves a still picture unchanged, and the seven audio controls need a sound input the virtual machine doesn't have.
 
 **v0.1.0:** registered, loaded and instantiated in **Resolume Arena 7.27.1** on Windows
 (win-lab, 2026-09-21), with the shaders compiling — on **Mesa llvmpipe**, a
